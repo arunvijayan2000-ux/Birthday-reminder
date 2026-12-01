@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Birthday Reminder</title>
+<link rel="icon" href="/icon.svg">
+<style>
+:root{--bg:#f5f2fb;--surface:#fff;--ink:#241b3f;--muted:#6b6485;--line:#e2dcf0;--accent:#6a3df0;--accent-ink:#fff;--gold:#f2a516;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#17122b;--surface:#221b3d;--ink:#f1edff;--muted:#a69fc4;--line:#352c58;--accent:#9d82ff;--accent-ink:#17122b;--gold:#ffc447;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:Georgia,serif;line-height:1.5;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+main{max-width:640px;margin:0 auto;padding:28px 18px 60px}
+h1{font-size:2rem;margin:0 0 4px}
+h2{font-size:1.15rem;margin:30px 0 10px}
+.sub,.bar,form,button,.row small,.empty{font-family:system-ui,sans-serif}
+.sub{color:var(--muted);margin:0 0 24px;font-size:.95rem}
+form{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+form input[type=text],form button{grid-column:1/-1}
+input{padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);font:inherit;min-width:0}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:10px 14px}
+button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+button:focus-visible,input:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:.9rem;color:var(--muted);margin-top:8px}
+.row{display:flex;align-items:center;gap:14px;padding:12px 0;border-bottom:1px solid var(--line)}
+.date{width:54px;text-align:center;border:1px solid var(--line);border-radius:8px;background:var(--surface);flex:none;font-family:system-ui,sans-serif}
+.date b{display:block;font-size:1.25rem;line-height:1.2}
+.date span{display:block;font-size:.72rem;color:var(--muted);padding-bottom:3px}
+.row.today .date{background:var(--gold);border-color:var(--gold);color:#2a1d00}
+.row.today .date span{color:#2a1d00}
+.who{flex:1;min-width:0}.who strong{display:block;overflow-wrap:anywhere}.who small{color:var(--muted)}
+.del{padding:6px 10px;font-size:.85rem;color:var(--muted)}
+.empty{color:var(--muted);padding:14px 0}
+dialog{border:none;border-radius:16px;padding:28px 26px;max-width:380px;width:calc(100% - 32px);background:var(--surface);color:var(--ink);text-align:center;box-shadow:0 20px 60px rgba(20,10,50,.35)}
+dialog::backdrop{background:rgba(20,10,50,.55)}
+dialog .big{font-size:3rem;line-height:1}dialog h3{margin:10px 0 6px;font-size:1.4rem}dialog p{margin:4px 0;font-family:system-ui,sans-serif}dialog button{margin-top:18px;width:100%}
+@media (prefers-reduced-motion:no-preference){dialog[open]{animation:pop .35s ease-out}@keyframes pop{from{transform:scale(.92);opacity:0}}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Birthday reminder</h1>
+  <p class="sub" id="today"></p>
+  <form id="f" autocomplete="off">
+    <input type="text" id="name" placeholder="Name" required maxlength="60" aria-label="Name">
+    <input type="date" id="date" required aria-label="Birthday">
+    <span></span>
+    <button class="primary" type="submit">Add birthday</button>
+  </form>
+  <div class="bar"><button id="notif" type="button">Turn on morning notifications</button><span id="msg"></span></div>
+  <h2>Coming up</h2>
+  <div id="list"></div>
+</main>
+<dialog id="dlg" aria-labelledby="dt">
+  <div class="big" aria-hidden="true">🎂</div>
+  <h3 id="dt">Birthday today</h3>
+  <div id="dnames"></div>
+  <button class="primary" id="close" autofocus>Got it</button>
+</dialog>
+
+<script>
+(function () {
+  var months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+  var data = [], $ = function (id) { return document.getElementById(id); };
+
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c]; }); }
+  function dayKey(d) { return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate(); }
+  function isLeap(y) { return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0; }
+
+  // ---- API ----
+  function api(method, url, body) {
+    return fetch(url, {
+      method: method,
+      headers: { "Content-Type": "application/json", "x-app-password": store("bd-pass") || "" },
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function (r) {
+      if (r.status === 401) {
+        var p = prompt("Enter the app password");
+        if (p) { store("bd-pass", p); return api(method, url, body); }
+        throw new Error("unauthorized");
+      }
+      if (!r.ok) throw new Error("request failed");
+      return r.status === 204 ? null : r.json();
+    });
+  }
+
+  // ---- dates ----
+  function daysUntil(b, now) {
+    function at(y) { var d = (b.month === 2 && b.day === 29 && !isLeap(y)) ? 28 : b.day; return new Date(y, b.month - 1, d); }
+    var t = new Date(now.getFullYear(), now.getMonth(), now.getDate()), n = at(t.getFullYear());
+    if (n < t) n = at(t.getFullYear() + 1);
+    return Math.round((n - t) / 864e5);
+  }
+  function turning(b, now, du) {
+    if (!b.year) return "";
+    var n = new Date(now.getTime() + du * 864e5).getFullYear() - b.year;
+    return n > 0 ? "Turning " + n : "";
+  }
+  function whenText(du) { return du === 0 ? "Today" : du === 1 ? "Tomorrow" : "In " + du + " days"; }
+
+  // ---- UI ----
+  function render() {
+    var now = new Date();
+    $("today").textContent = now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    var items = data.map(function (b) { return { b: b, du: daysUntil(b, now) }; }).sort(function (a, c) { return a.du - c.du; });
+    if (!items.length) { $("list").innerHTML = '<p class="empty">No birthdays yet. Add the first one above.</p>'; return; }
+    $("list").innerHTML = items.map(function (it) {
+      var t = turning(it.b, now, it.du);
+      return '<div class="row' + (it.du === 0 ? " today" : "") + '"><div class="date"><b>' + it.b.day + "</b><span>" + months[it.b.month - 1] + "</span></div>" +
+        '<div class="who"><strong>' + esc(it.b.name) + "</strong><small>" + whenText(it.du) + (t ? " · " + t : "") + "</small></div>" +
+        '<button class="del" data-id="' + it.b.id + '" aria-label="Delete ' + esc(it.b.name) + '">Delete</button></div>';
+    }).join("");
+  }
+
+  function popup() {
+    var now = new Date(), k = dayKey(now);
+    if (store("bd-popup") === k) return;
+    var list = data.filter(function (b) { return daysUntil(b, now) === 0; });
+    if (!list.length) return;
+    $("dt").textContent = list.length > 1 ? "Birthdays today" : "Birthday today";
+    $("dnames").innerHTML = list.map(function (b) {
+      var t = turning(b, now, 0);
+      return "<p><strong>" + esc(b.name) + "</strong>" + (t ? ' <span style="color:var(--muted)">(' + t.toLowerCase() + ")</span>" : "") + "</p>";
+    }).join("");
+    $("dlg").showModal();
+  }
+
+  function refresh() { return api("GET", "/api/birthdays").then(function (r) { data = r; render(); }); }
+
+  // ---- push ----
+  function b64ToBytes(s) {
+    var p = "=".repeat((4 - s.length % 4) % 4), b = atob((s + p).replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from(b, function (c) { return c.charCodeAt(0); });
+  }
+  function pushSupported() { return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window; }
+
+  function pushState() {
+    if (!pushSupported()) { $("notif").hidden = true; $("msg").textContent = "Push notifications aren’t supported in this browser. On iPhone, add this page to the Home Screen first."; return; }
+    if (Notification.permission === "granted") { $("notif").hidden = true; $("msg").textContent = "Morning notifications are on."; }
+    else if (Notification.permission === "denied") { $("notif").hidden = true; $("msg").textContent = "Notifications are blocked in your browser settings."; }
+  }
+
+  function enablePush() {
+    return Notification.requestPermission().then(function (p) {
+      if (p !== "granted") return pushState();
+      return Promise.all([navigator.serviceWorker.register("/sw.js"), api("GET", "/api/config")]).then(function (x) {
+        return navigator.serviceWorker.ready.then(function (reg) {
+          return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(x[1].vapidPublicKey) });
+        });
+      }).then(function (sub) { return api("POST", "/api/subscribe", sub.toJSON()); }).then(pushState);
+    }).catch(function () { $("msg").textContent = "Couldn’t turn on notifications. Try again."; });
+  }
+
+  // ---- events ----
+  $("f").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var p = $("date").value.split("-").map(Number);
+    api("POST", "/api/birthdays", { name: $("name").value.trim(), year: p[0], month: p[1], day: p[2] })
+      .then(function () { $("f").reset(); return refresh(); }).then(popup);
+  });
+  $("list").addEventListener("click", function (e) {
+    var id = e.target.getAttribute && e.target.getAttribute("data-id");
+    if (id) api("DELETE", "/api/birthdays/" + id).then(refresh);
+  });
+  $("close").addEventListener("click", function () { store("bd-popup", dayKey(new Date())); $("dlg").close(); });
+  $("notif").addEventListener("click", enablePush);
+
+  pushState();
+  if (pushSupported() && Notification.permission === "granted") navigator.serviceWorker.register("/sw.js");
+  refresh().then(popup).catch(function () { $("list").innerHTML = '<p class="empty">Couldn’t load birthdays. Reload and check the password.</p>'; });
+})();
+</script>
+</body>
+</html>
