@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: birthday-reminder
+    runtime: node
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL        # Neon connection string
+        sync: false
+      - key: APP_PASSWORD        # password you type into the app
+        sync: false
+      - key: CRON_SECRET         # long random string for the daily trigger
+        sync: false
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT       # e.g. mailto:you@example.com
+        sync: false
+      - key: TZ_NAME
+        value: Asia/Kolkata
